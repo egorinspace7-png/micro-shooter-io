@@ -1,0 +1,302 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>IO Shooter</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #111; color: #fff; font-family: Arial, sans-serif; overflow: hidden; }
+  canvas { display: block; background: #1a1a2e; cursor: crosshair; }
+
+  #menu {
+    position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center;
+    background: radial-gradient(circle, #222, #000);
+    z-index: 10;
+  }
+  #menu h1 { font-size: 64px; margin-bottom: 30px; color: #ff5577; text-shadow: 0 0 20px #ff5577; }
+  #menu input {
+    padding: 12px 20px; font-size: 20px; width: 280px;
+    background: #222; border: 2px solid #555; color: #fff; border-radius: 8px;
+    margin-bottom: 20px; text-align: center;
+  }
+  #menu button {
+    padding: 14px 40px; font-size: 22px; background: #ff5577; color: #fff;
+    border: none; border-radius: 8px; cursor: pointer; font-weight: bold;
+    transition: transform 0.1s;
+  }
+  #menu button:hover { transform: scale(1.05); background: #ff7799; }
+  #menu.hidden { display: none; }
+
+  #hud {
+    position: fixed; top: 10px; left: 10px; z-index: 5;
+    background: rgba(0,0,0,0.5); padding: 10px 15px; border-radius: 8px;
+    font-size: 16px;
+  }
+  #hud .hp-bar {
+    width: 200px; height: 14px; background: #333; border-radius: 7px;
+    overflow: hidden; margin-top: 5px;
+  }
+  #hud .hp-fill { height: 100%; background: linear-gradient(90deg, #ff3344, #ff8844); transition: width 0.2s; }
+
+  #leaderboard {
+    position: fixed; top: 10px; right: 10px; z-index: 5;
+    background: rgba(0,0,0,0.5); padding: 10px 15px; border-radius: 8px;
+    font-size: 14px; min-width: 180px;
+  }
+  #leaderboard h3 { margin-bottom: 5px; color: #ffcc44; }
+  #leaderboard ol { padding-left: 22px; }
+
+  #minimap {
+    position: fixed; bottom: 10px; right: 10px; z-index: 5;
+    border: 2px solid #555; background: rgba(0,0,0,0.4);
+  }
+</style>
+</head>
+<body>
+
+<div id="menu">
+  <h1>IO SHOOTER</h1>
+  <input id="nameInput" placeholder="Введите ник" maxlength="16" value="">
+  <button id="playBtn">ИГРАТЬ</button>
+</div>
+
+<canvas id="game"></canvas>
+
+<div id="hud" style="display:none">
+  <div>❤️ HP: <span id="hpText">100</span></div>
+  <div class="hp-bar"><div class="hp-fill" id="hpFill" style="width:100%"></div></div>
+  <div style="margin-top:8px">💀 Счёт: <span id="scoreText">0</span></div>
+</div>
+
+<div id="leaderboard" style="display:none">
+  <h3>🏆 Лидеры</h3>
+  <ol id="lbList"></ol>
+</div>
+
+<canvas id="minimap" width="160" height="160"></canvas>
+
+<script>
+const MAP_SIZE = 1000;
+const PLAYER_RADIUS = 15;
+
+const canvas = document.getElementById('game');
+const ctx = canvas.getContext('2d');
+const mini = document.getElementById('minimap');
+const mctx = mini.getContext('2d');
+
+function resize() {
+  canvas.width = innerWidth;
+  canvas.height = innerHeight;
+}
+addEventListener('resize', resize);
+resize();
+
+let ws, myId = null;
+const players = new Map();
+const bullets = new Map();
+const keys = {};
+let mouseX = 0, mouseY = 0;
+let camera = { x: 0, y: 0 };
+let shooting = false;
+
+// --- Меню ---
+document.getElementById('playBtn').onclick = () => {
+  const name = document.getElementById('nameInput').value.trim() || 'Player';
+  document.getElementById('menu').classList.add('hidden');
+  document.getElementById('hud').style.display = 'block';
+  document.getElementById('leaderboard').style.display = 'block';
+  connect(name);
+};
+
+function connect(name) {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  ws = new WebSocket(`${proto}://${location.host}`);
+
+  ws.onopen = () => ws.send(JSON.stringify({ type: 'join', name }));
+
+  ws.onmessage = (e) => {
+    const msg = JSON.parse(e.data);
+    handleMsg(msg);
+  };
+
+  ws.onclose = () => {
+    document.getElementById('menu').classList.remove('hidden');
+    document.getElementById('hud').style.display = 'none';
+    document.getElementById('leaderboard').style.display = 'none';
+  };
+}
+
+function handleMsg(msg) {
+  if (msg.type === 'welcome') {
+    myId = msg.id;
+  }
+  else if (msg.type === 'playerJoined') {
+    players.set(msg.player.id, msg.player);
+  }
+  else if (msg.type === 'playerLeft') {
+    players.delete(msg.id);
+  }
+  else if (msg.type === 'bulletSpawn') {
+    bullets.set(msg.bullet.id, msg.bullet);
+  }
+  else if (msg.type === 'kill') {
+    // визуальный эффект можно добавить
+  }
+  else if (msg.type === 'respawn') {
+    const p = players.get(msg.player.id);
+    if (p) Object.assign(p, msg.player);
+  }
+  else if (msg.type === 'state') {
+    // полная синхронизация
+    const newIds = new Set();
+    msg.players.forEach(p => {
+      newIds.add(p.id);
+      if (players.has(p.id)) Object.assign(players.get(p.id), p);
+      else players.set(p.id, p);
+    });
+    for (const id of players.keys()) if (!newIds.has(id)) players.delete(id);
+
+    const newBullets = new Set();
+    msg.bullets.forEach(b => {
+      newBullets.add(b.id);
+      if (bullets.has(b.id)) Object.assign(bullets.get(b.id), b);
+      else bullets.set(b.id, b);
+    });
+    for (const id of bullets.keys()) if (!newBullets.has(id)) bullets.delete(id);
+  }
+}
+
+// --- Управление ---
+addEventListener('keydown', e => keys[e.key.toLowerCase()] = true);
+addEventListener('keyup',   e => keys[e.key.toLowerCase()] = false);
+canvas.addEventListener('mousemove', e => { mouseX = e.clientX; mouseY = e.clientY; });
+canvas.addEventListener('mousedown', e => { if (e.button === 0) shooting = true; });
+canvas.addEventListener('mouseup',   e => { if (e.button === 0) shooting = false; });
+canvas.addEventListener('contextmenu', e => e.preventDefault());
+
+// --- Отправка ввода ---
+setInterval(() => {
+  if (!ws || ws.readyState !== 1 || myId == null) return;
+  const me = players.get(myId);
+  if (!me) return;
+  const worldMouseX = mouseX + camera.x - canvas.width / 2;
+  const worldMouseY = mouseY + camera.y - canvas.height / 2;
+  const angle = Math.atan2(worldMouseY - me.y, worldMouseX - me.x);
+  ws.send(JSON.stringify({ type: 'input', keys, angle }));
+  if (shooting) ws.send(JSON.stringify({ type: 'shoot' }));
+}, 1000 / 30);
+
+// --- Рендер ---
+function draw() {
+  ctx.fillStyle = '#1a1a2e';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+  const me = players.get(myId);
+  if (me) {
+    camera.x = me.x;
+    camera.y = me.y;
+  }
+
+  const offX = canvas.width / 2 - camera.x;
+  const offY = canvas.height / 2 - camera.y;
+
+  // сетка
+  ctx.strokeStyle = '#252540';
+  ctx.lineWidth = 1;
+  const gridSize = 50;
+  const startX = Math.floor((camera.x - canvas.width/2) / gridSize) * gridSize;
+  const startY = Math.floor((camera.y - canvas.height/2) / gridSize) * gridSize;
+  for (let x = startX; x < camera.x + canvas.width/2; x += gridSize) {
+    ctx.beginPath();
+    ctx.moveTo(x + offX, 0 + offY);
+    ctx.lineTo(x + offX, MAP_SIZE + offY);
+    ctx.stroke();
+  }
+  for (let y = startY; y < camera.y + canvas.height/2; y += gridSize) {
+    ctx.beginPath();
+    ctx.moveTo(0 + offX, y + offY);
+    ctx.lineTo(MAP_SIZE + offX, y + offY);
+    ctx.stroke();
+  }
+
+  // границы карты
+  ctx.strokeStyle = '#ff5577';
+  ctx.lineWidth = 3;
+  ctx.strokeRect(offX, offY, MAP_SIZE, MAP_SIZE);
+
+  // пули
+  ctx.fillStyle = '#ffee55';
+  for (const b of bullets.values()) {
+    ctx.beginPath();
+    ctx.arc(b.x + offX, b.y + offY, 4, 0, Math.PI * 2);
+    ctx.fill();
+  }
+
+  // игроки
+  for (const p of players.values()) {
+    const x = p.x + offX, y = p.y + offY;
+
+    // тело
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(x, y, PLAYER_RADIUS, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.strokeStyle = '#000';
+    ctx.lineWidth = 2;
+    ctx.stroke();
+
+    // пушка
+    ctx.strokeStyle = '#222';
+    ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(x, y);
+    ctx.lineTo(x + Math.cos(p.angle) * (PLAYER_RADIUS + 10), y + Math.sin(p.angle) * (PLAYER_RADIUS + 10));
+    ctx.stroke();
+
+    // HP-бар
+    const hpW = 40, hpH = 5;
+    ctx.fillStyle = '#333';
+    ctx.fillRect(x - hpW/2, y - PLAYER_RADIUS - 12, hpW, hpH);
+    ctx.fillStyle = p.hp > 50 ? '#44ff66' : p.hp > 25 ? '#ffaa33' : '#ff3344';
+    ctx.fillRect(x - hpW/2, y - PLAYER_RADIUS - 12, hpW * (p.hp / 100), hpH);
+
+    // ник
+    ctx.fillStyle = '#fff';
+    ctx.font = '12px Arial';
+    ctx.textAlign = 'center';
+    ctx.fillText(p.name + (p.id === myId ? ' (вы)' : ''), x, y - PLAYER_RADIUS - 18);
+  }
+
+  // HUD
+  if (me) {
+    document.getElementById('hpText').textContent = Math.max(0, me.hp);
+    document.getElementById('hpFill').style.width = Math.max(0, me.hp) + '%';
+    document.getElementById('scoreText').textContent = me.score;
+  }
+
+  // Лидерборд
+  const sorted = [...players.values()].sort((a,b) => b.score - a.score).slice(0, 5);
+  document.getElementById('lbList').innerHTML = sorted.map(p =>
+    `<li>${p.name}: ${p.score}</li>`
+  ).join('');
+
+  // Миникарта
+  mctx.fillStyle = 'rgba(0,0,0,0.6)';
+  mctx.fillRect(0, 0, 160, 160);
+  mctx.strokeStyle = '#ff5577';
+  mctx.strokeRect(0, 0, 160, 160);
+  const scale = 160 / MAP_SIZE;
+  for (const p of players.values()) {
+    mctx.fillStyle = p.id === myId ? '#fff' : p.color;
+    mctx.beginPath();
+    mctx.arc(p.x * scale, p.y * scale, p.id === myId ? 4 : 2.5, 0, Math.PI * 2);
+    mctx.fill();
+  }
+
+  requestAnimationFrame(draw);
+}
+draw();
+</script>
+</body>
+</html>
